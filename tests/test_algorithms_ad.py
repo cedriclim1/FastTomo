@@ -1209,6 +1209,44 @@ def test_soft_threshold_skipped_in_pose_only_iterations(monkeypatch) -> None:
         assert (not torch.equal(vols[k], vols[k + 1])) == step_volume, k
 
 
+def test_support_mask_skipped_in_pose_only_iterations(monkeypatch) -> None:
+    """Staged AD must not reapply a soft support in pose-only iterations.
+
+    With alternating_period=1 the schedule is volume-only, pose-only,
+    volume-only. Starting from ones with lr_volume=0 and a soft support of
+    0.5, applying support only on volume steps gives 1 -> 0.5 -> 0.5 -> 0.25.
+    Reapplying it in the pose-only middle iteration would wrongly yield 0.125.
+    """
+    seen = []
+
+    class _Recording(_ZMeanProjector):
+        def forward(self, volume):
+            seen.append(volume.detach().clone())
+            return super().forward(volume)
+
+    def fake_check_inputs(sinogram, angles_deg, Nz, **kw):
+        n, ny, nd = sinogram.shape
+        return n, ny, nd, (nd if Nz < 0 else Nz), sinogram.device
+
+    monkeypatch.setattr(algo.ad, "ParallelProjector", _Recording)
+    monkeypatch.setattr(algo._common, "_check_inputs", fake_check_inputs)
+    cfg = ft.AdReconConfig(
+        optim=ft.OptimConfig(n_iter=3, lr_volume=0.0, cosine_schedule=False),
+        pose=ft.PoseRefinementConfig(refine_shifts=True, lr_shifts=0.0, alternating_period=1),
+    )
+    support = torch.full((2, 6, 6), 0.5)
+    warm = torch.ones(2, 6, 6)
+    rec = ft.run_ad_recon(
+        torch.zeros(5, 2, 6), torch.linspace(-30, 30, 5), Nz=6,
+        projector=_Recording(), config=cfg, support_mask=support, warm_start=warm,
+    )
+    vols = seen + [rec]  # step k maps vols[k] -> vols[k + 1]
+    for k in range(3):
+        step_volume, _ = _ad_recon_step_schedule(k, alternating_period=1)
+        assert (not torch.equal(vols[k], vols[k + 1])) == step_volume, k
+    torch.testing.assert_close(rec, torch.full_like(rec, 0.25), rtol=0, atol=0)
+
+
 # ── run_grad_descent ──────────────────────────────────────────────────────────
 
 

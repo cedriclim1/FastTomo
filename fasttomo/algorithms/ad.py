@@ -292,7 +292,11 @@ def _ad_project_constraints(run: _AdRun, step_volume: bool) -> None:
     with torch.no_grad():
         if constraints_cfg.positivity:
             volume.clamp_(min=0.0)
-        if run.support is not None:
+        # Apply support only on iterations that stepped the volume. Binary
+        # supports are idempotent, but soft supports (< 1 entries) are not;
+        # reapplying them during pose-only iterations would shrink a frozen
+        # volume.
+        if run.support is not None and step_volume:
             volume.mul_(run.support)
         if constraints_cfg.soft_threshold > 0.0 and step_volume:
             # Post-step L1 soft-threshold (ConstraintConfig.soft_threshold),
